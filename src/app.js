@@ -1,6 +1,6 @@
-import * as E from './engine.js';
-import { Intervals, toEvent, extId, syncThresholds } from './intervals.js';
-import { askCoach, validateChanges, MODELS } from './coach.js';
+import * as E from './engine.js?v=20261208b';
+import { Intervals, toEvent, extId, syncThresholds } from './intervals.js?v=20261208b';
+import { askCoach, validateChanges, MODELS } from './coach.js?v=20261208b';
 
 // ---------- opslag op je telefoon ----------
 const KEY = 'tc.v1';
