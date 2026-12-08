@@ -12,18 +12,30 @@ Antwoord ALLEEN met JSON in dit formaat, zonder andere tekst:
 {"advies": "korte uitleg in eenvoudig Nederlands, maximaal 5 zinnen, zonder streepjes", "wijzigingen": [{"date": "YYYY-MM-DD", "sport": "run|bike|rest", "key": "sessiesleutel", "min": 60, "reden": "korte reden"}]}
 Toegestane sessiesleutels: hardlopen ${Object.keys(LIB.run).join(', ')}; fietsen ${Object.keys(LIB.bike).join(', ')}. Gebruik sport "rest" met key "rest" voor rust.`;
 
+// Haalt het JSON antwoord eruit. Antwoordt de coach gewoon in tekst, dan tonen we die tekst als advies.
+export function parseCoach(text) {
+  const t = String(text || '').trim();
+  const i = t.indexOf('{'), j = t.lastIndexOf('}');
+  if (i >= 0 && j > i) {
+    try {
+      const o = JSON.parse(t.slice(i, j + 1));
+      return { advies: String(o.advies || ''), wijzigingen: Array.isArray(o.wijzigingen) ? o.wijzigingen : [] };
+    } catch (e) { /* valt terug op tekst hieronder */ }
+  }
+  return { advies: t || 'De coach gaf geen antwoord. Probeer het nog een keer.', wijzigingen: [] };
+}
+
 export async function askCoach({ apiKey, model, question, context }) {
   const res = await fetch('https://api.anthropic.com/v1/messages', {
     method: 'POST',
     headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true', 'content-type': 'application/json' },
-    body: JSON.stringify({ model, max_tokens: 1200, system: SYSTEM,
+    body: JSON.stringify({ model, max_tokens: 2500, system: SYSTEM,
       messages: [{ role: 'user', content: `Context:\n${JSON.stringify(context)}\n\nVraag van de sporter: ${question || 'Bekijk mijn komende week en verbeter waar nodig.'}` }] }),
   });
   if (!res.ok) { const t = await res.text().catch(() => ''); throw new Error(res.status === 401 ? 'Claude API sleutel klopt niet.' : `Claude API fout ${res.status}. ${t.slice(0, 160)}`); }
   const data = await res.json();
   const text = (data.content || []).map((c) => c.text || '').join('');
-  const json = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-  return { ...json, usage: data.usage };
+  return { ...parseCoach(text), usage: data.usage };
 }
 
 // Controleer de voorstellen van de AI tegen de harde regels voordat je ze kunt toepassen.
