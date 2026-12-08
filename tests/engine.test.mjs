@@ -122,3 +122,11 @@ test('plan: hooguit één test per sport per plan, en niet opnieuw vlak na een g
   const pl2 = E.plan({ profile: p, avail, from: FROM });
   assert.ok(!pl2.some((d) => d.test), 'test herhaald binnen 14 dagen');
 });
+
+import { eventName, toEvent } from '../src/intervals.js';
+test('Intervals naam begint met dag en datum', () => {
+  const n = eventName({ date: '2026-12-09', title: 'Duurloop', min: 45 });
+  assert.equal(n, 'Wo 9 dec Duurloop 45 min');
+  assert.equal(toEvent({ date: '2026-12-13', title: 'Lange duurloop', min: 60, sport: 'run', text: '- 10m Z2 HR', avail: {} }).name, 'Zo 13 dec Lange duurloop 60 min');
+  assert.equal(eventName({ date: '2027-01-01', title: 'Herstelrit', min: 30 }), 'Vr 1 jan Herstelrit 30 min');
+});

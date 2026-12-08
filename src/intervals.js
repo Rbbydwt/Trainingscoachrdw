@@ -34,13 +34,21 @@ export class Intervals {
 export const extId = (date) => `tc-${date}`;
 
 // Een geplande sessie omzetten naar een Intervals.icu event
+const DAG = ['Zo', 'Ma', 'Di', 'Wo', 'Do', 'Vr', 'Za'];
+const MAAND = ['jan', 'feb', 'mrt', 'apr', 'mei', 'jun', 'jul', 'aug', 'sep', 'okt', 'nov', 'dec'];
+// Kort en met datum voorop, zodat je op de Watch direct ziet welke training bij welke dag hoort.
+export function eventName(s) {
+  const d = new Date(`${s.date}T12:00:00Z`);
+  return `${DAG[d.getUTCDay()]} ${d.getUTCDate()} ${MAAND[d.getUTCMonth()]} ${s.title} ${s.min} min`;
+}
+
 export function toEvent(s) {
   const time = /^\d{2}:\d{2}$/.test(s.avail?.time || '') ? s.avail.time : '00:00';
   return {
     category: 'WORKOUT',
     start_date_local: `${s.date}T${time}:00`,
     type: s.sport === 'run' ? 'Run' : 'Ride',
-    name: `${s.title}`,
+    name: eventName(s),
     description: s.text,
     moving_time: Math.round(s.min * 60),
     external_id: extId(s.date),
