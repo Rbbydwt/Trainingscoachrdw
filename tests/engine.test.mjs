@@ -28,8 +28,8 @@ test('voorspellingen kloppen met de hand nagerekend', () => {
 test('workout tekst volgt Intervals.icu syntax', () => {
   const s = E.LIB.run.threshold.build(60);
   const t = E.toIntervalsText(s);
-  assert.match(t, /^- Inlopen 15m Z2 HR/);
-  assert.match(t, /\n\n\dx\n- Drempel \d+m 97-102% Pace\n- Dribbel 2m Z1 HR\n\n- Uitlopen 10m Z1 HR$/);
+  assert.match(t, /^- Inlopen 15m 81-89% LTHR/);
+  assert.match(t, /\n\n\dx\n- Drempel \d+m 97-102% Pace\n- Dribbel 2m 60-81% LTHR\n\n- Uitlopen 10m 60-81% LTHR$/);
   const b = E.toIntervalsText(E.LIB.bike.sweetspot.build(75));
   assert.match(b, /- Sweet spot \d+m 88-93%/);
   assert.doesNotMatch(b, /\n{3}/);
@@ -129,4 +129,11 @@ test('Intervals naam begint met dag en datum', () => {
   assert.equal(n, 'Wo 9 dec Duurloop 45 min');
   assert.equal(toEvent({ date: '2026-12-13', title: 'Lange duurloop', min: 60, sport: 'run', text: '- 10m Z2 HR', avail: {} }).name, 'Zo 13 dec Lange duurloop 60 min');
   assert.equal(eventName({ date: '2027-01-01', title: 'Herstelrit', min: 30 }), 'Vr 1 jan Herstelrit 30 min');
+});
+
+test('hartslagdoelen: app en export gebruiken dezelfde grenzen', () => {
+  const p = { ...P(), lthr: 162 };
+  assert.equal(E.describeTarget({ k: 'hr', z: 'Z2' }, p), '131-144 bpm');
+  assert.equal(E.describeTarget({ k: 'hr', z: 'Z1' }, p), 'onder 131 bpm');
+  assert.equal(E.toIntervalsText([{ min: 15, label: 'Inlopen', t: { k: 'hr', z: 'Z2' } }]), '- Inlopen 15m 81-89% LTHR');
 });

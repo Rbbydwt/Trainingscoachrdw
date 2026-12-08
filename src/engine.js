@@ -72,7 +72,7 @@ const pow = (lo, hi) => ({ k: 'pow', lo, hi });
 
 function targetText(t) {
   if (!t) return '';
-  if (t.k === 'hr') return `${t.z} HR`;
+  if (t.k === 'hr') { const [lo, hi] = hrRange(t.z); return `${lo}-${hi}% LTHR`; }
   if (t.k === 'pace') return `${t.lo}-${t.hi}% Pace`;
   if (t.k === 'pow') return `${t.lo}-${t.hi}%`;
   return '';
@@ -92,13 +92,19 @@ export function toIntervalsText(steps) {
 // Doelen omrekenen naar echte getallen voor de uitleg op het scherm.
 export function describeTarget(t, p) {
   if (!t) return '';
-  if (t.k === 'hr') { const zr = HR_ZONES[t.z]; return `${Math.round(zr[0] * p.lthr / 100)}-${Math.round(zr[1] * p.lthr / 100)} bpm`; }
+  if (t.k === 'hr') {
+    const [lo, hi] = hrRange(t.z).map((x) => Math.round(x * p.lthr / 100));
+    return t.z === 'Z1' ? `onder ${hi} bpm` : `${lo}-${hi} bpm`;
+  }
   if (t.k === 'pace') return `${fmtPace(p.thrPace * 100 / t.hi)}-${fmtPace(p.thrPace * 100 / t.lo)} /km`;
   if (t.k === 'pow') return `${Math.round(t.lo * p.ftp / 100)}-${Math.round(t.hi * p.ftp / 100)} W`;
   return '';
 }
 // Hartslagzones als % van drempelhartslag (Friel, zoals Intervals.icu standaard)
 export const HR_ZONES = { Z1: [0, 81], Z2: [81, 89], Z3: [90, 93], Z4: [94, 99], Z5: [100, 106] };
+// Percentages die naar Intervals.icu gaan, zodat app en Watch dezelfde grenzen gebruiken.
+// Z1 heeft eigenlijk geen ondergrens; de Watch wil er wel een, dus 60%.
+const hrRange = (z) => [HR_ZONES[z][0] || 60, HR_ZONES[z][1]];
 
 // ---------- sessiebibliotheek ----------
 // Kies de langste herhaling die minstens nMin keer past, inclusief rust na elke herhaling.
