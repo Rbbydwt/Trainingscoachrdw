@@ -222,9 +222,15 @@ function renderWeek() {
   const el = $('#week'); const load = PLAN.reduce((a, d) => a + (d.load || 0), 0), min = PLAN.reduce((a, d) => a + (d.min || 0), 0);
   el.innerHTML = `<div class="stack"><div class="row between"><h1>Komende 7 dagen</h1></div>
     <p class="mute">${(Math.round(min / 6) / 10).toString().replace(".", ",")} uur training, ${load} belasting. Tik op een dag om je tijd of de training te wijzigen.</p>
+    ${weekPlanner()}
     ${PLAN.map((d, i) => dayCard(d, i)).join('')}
     <button class="btn" id="pushW">${S.keys.intervals ? 'Week naar Edge en Watch sturen' : 'Koppel Intervals.icu'}</button></div>`;
   bindAvail(el);
+  el.querySelectorAll('[data-wp]').forEach((b) => b.onclick = () => {
+    const date = b.dataset.wp; const a = E.availFor(date, S.profile, S.avail);
+    const min = Math.max(0, Math.min(240, (+a.min || 0) + (+b.dataset.d))); const sport = a.sport === 'rest' && min > 0 ? 'any' : a.sport;
+    S.avail[date] = { min, sport, time: a.time }; delete S.overrides[date]; replan(); render(); schedulePush();
+  });
   el.querySelectorAll('.dayhead').forEach((h) => h.onclick = () => h.parentElement.classList.toggle('open'));
   el.querySelectorAll('[data-swap]').forEach((sel) => sel.onchange = () => {
     const date = sel.dataset.swap; const [sport, key] = sel.value.split('.');
@@ -232,6 +238,21 @@ function renderWeek() {
     replan(); render(); $(`#week [data-day="${date}"]`)?.classList.add('open'); schedulePush();
   });
   $('#pushW').onclick = () => push(false);
+}
+// Overzicht van de week: minuten per dag aanpassen, met per dag het advies (rust, rustig, lang, zwaar).
+const dayShort = (d) => `${DAYS[E.weekday(d.date)]} ${E.toDate(d.date).getUTCDate()}`;
+function weekPlanner() {
+  const tag = (d) => d.key === 'done' ? ['Al getraind', 'rust'] : d.race ? ['Wedstrijd', 'zwaar'] : d.sport === 'rest' ? ['Rust', 'rust'] : d.test ? ['Test', 'zwaar'] : d.hard ? ['Zwaar', 'zwaar'] : d.long ? ['Lang', 'lang'] : ['Rustig', 'rustig'];
+  const rest = PLAN.filter((d) => d.key === 'rest').map(dayShort), hard = PLAN.filter((d) => d.hard || d.test).map(dayShort);
+  const adv = [];
+  if (hard.length) adv.push(`Zwaar: ${hard.join(', ')}.`);
+  if (rest.length) adv.push(`Rust: ${rest.join(', ')}.`);
+  else { const i = PLAN.findIndex((d, k) => (d.hard || d.long) && k + 1 < PLAN.length && PLAN[k + 1].sport !== 'rest'); if (i >= 0) adv.push(`Je hebt geen rustdag. Zet ${dayShort(PLAN[i + 1])} op 0 minuten, de dag na je zwaarste training.`); }
+  const rows = PLAN.map((d) => { const a = E.availFor(d.date, S.profile, S.avail); const [t, c] = tag(d);
+    return `<div class="wprow"><div class="wpd"><b>${esc(dayShort(d))}</b></div>
+      <button class="wpb" data-wp="${d.date}" data-d="-15" aria-label="15 minuten minder voor ${esc(dayShort(d))}">-</button><div class="wpv">${+a.min ? Math.round(a.min) + ' min' : 'geen'}</div><button class="wpb" data-wp="${d.date}" data-d="15" aria-label="15 minuten meer voor ${esc(dayShort(d))}">+</button>
+      <span class="tag ${c}">${t}</span></div>`; }).join('');
+  return `<div class="card stack" style="gap:6px"><h2>Jouw week</h2><p class="small">${esc(adv.join(' ')) || 'Alles staat goed verdeeld.'} Het advies past zich aan als je minuten wijzigt.</p><div>${rows}</div></div>`;
 }
 function dayCard(d, i) {
   const av = E.availFor(d.date, S.profile, S.avail); const dt = E.toDate(d.date);
