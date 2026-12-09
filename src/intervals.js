@@ -27,6 +27,7 @@ export class Intervals {
   events(oldest, newest) { return this.req('GET', `/athlete/0/events?oldest=${oldest}&newest=${newest}&category=WORKOUT`); }
   upsert(events) { return this.req('POST', '/athlete/0/events/bulk?upsert=true', events); }
   remove(externalIds) { return this.req('PUT', '/athlete/0/events/bulk-delete', externalIds.map((external_id) => ({ external_id }))); }
+  streams(id) { return this.req('GET', `/activity/${encodeURIComponent(id)}/streams.json?types=time,heartrate,velocity_smooth,watts`); }
   sportSettings() { return this.req('GET', '/athlete/0/sport-settings'); }
   putSportSettings(id, body) { return this.req('PUT', `/athlete/0/sport-settings/${id}`, body); }
 }

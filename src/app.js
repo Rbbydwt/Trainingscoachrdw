@@ -1,10 +1,11 @@
-import * as E from './engine.js?v=20261208b';
-import { Intervals, toEvent, extId, syncThresholds } from './intervals.js?v=20261208b';
-import { askCoach, validateChanges, MODELS } from './coach.js?v=20261208b';
+import * as E from './engine.js?v=20261209a';
+import { Intervals, toEvent, extId, syncThresholds } from './intervals.js?v=20261209a';
+import { askCoach, validateChanges, MODELS } from './coach.js?v=20261209a';
+import * as F from './feedback.js?v=20261209a';
 
 // ---------- opslag op je telefoon ----------
 const KEY = 'tc.v1';
-const fresh = () => ({ profile: structuredClone(E.DEFAULT_PROFILE), avail: {}, overrides: {}, log: {}, pushed: {}, keys: { intervals: '', anthropic: '', proxy: '', model: 'claude-haiku-5-5' }, autoPush: true, coach: null });
+const fresh = () => ({ profile: structuredClone(E.DEFAULT_PROFILE), avail: {}, overrides: {}, log: {}, pushed: {}, keys: { intervals: '', anthropic: '', proxy: '', model: 'claude-haiku-5-5' }, autoPush: true, coach: null, feel: {}, tweak: null, sugDone: {}, analysis: {}, feelSeen: '', seen: {} });
 let S = (() => { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) { const f = fresh(); return { ...f, ...s, profile: { ...f.profile, ...s.profile, goals: { ...f.profile.goals, ...s.profile?.goals }, tested: { ...f.profile.tested, ...s.profile?.tested } }, keys: { ...f.keys, ...s.keys } }; } } catch {} return fresh(); })();
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 
@@ -80,10 +81,12 @@ function replan() {
     const s = E.buildSession(d.date, o.sport, o.key, Math.min(o.min || av.min, av.min), S.profile);
     return s && s.min <= av.min + 0.5 ? { ...s, why: o.why || s.why, override: true, avail: av } : d;
   });
+  if (S.tweak && S.tweak.until < T()) S.tweak = null;
+  PLAN = F.applyTweak(PLAN, S.tweak, S.profile, T());
   for (const k of Object.keys(S.overrides)) if (k < T()) delete S.overrides[k];
   // log van wat er gepland stond, voor de uitvoeringscheck later
   if (PLAN[0]?.test) { S.profile.testPlanned = { ...(S.profile.testPlanned || {}), [PLAN[0].sport]: PLAN[0].date }; }
-  const t = PLAN[0]; if (t && t.key !== 'done') S.log[t.date] = t.sport === 'rest' ? { sport: 'rest' } : { sport: t.sport, key: t.key, title: t.title, min: t.min, load: t.load, hard: t.hard };
+  const t = PLAN[0]; if (t && t.key !== 'done') S.log[t.date] = t.sport === 'rest' ? { sport: 'rest' } : { sport: t.sport, key: t.key, title: t.title, min: t.min, load: t.load, hard: t.hard, test: !!t.test, long: !!t.long, steps: t.steps };
   save();
 }
 
@@ -107,7 +110,7 @@ async function push(quiet) {
     const bad = mine.filter((e) => e.workout_doc && !(e.workout_doc.steps || []).length);
     D.events = ev || D.events;
     setSync(bad.length ? 'warn' : 'on', bad.length ? `${bad.length} training(en) zonder stappen` : `${items.length} trainingen verstuurd`);
-    if (!quiet || bad.length) toast(bad.length ? 'Intervals.icu herkende niet alle stappen. Controleer de drempelwaarden in Instellingen.' : 'Verstuurd. Open Companion en sync je Edge om ze op je horloge te zetten.', 5000);
+    if (!quiet || bad.length) toast(bad.length ? 'Intervals.icu herkende niet alle stappen. Controleer de drempelwaarden in Instellingen.' : 'Verstuurd. Je Edge haalt ze zelf op. Voor je Watch: open Conditie en tik bij de training op Voeg toe aan Work-out-app.', 5000);
   } catch (e) { setSync('err', 'Versturen mislukt'); toast(e.message, 6000); }
 }
 
@@ -169,42 +172,178 @@ function plannedFromEvents(d) {
   return { sport: E.sportOf(e.type), title: e.name, min, load, hard: min ? load / (min / 60) >= 75 : false };
 }
 
+// ---------- terugkoppeling per training ----------
+const isStrava = (a) => String(a.source || '').toUpperCase() === 'STRAVA' || !!a._note;
+const actDate = (a) => String(a.start_date_local).slice(0, 10);
+function plannedSteps(act) {
+  const date = actDate(act), sp = E.sportOf(act.type);
+  const ev = D.events.find((e) => act.paired_event_id && e.id === act.paired_event_id) || D.events.find((e) => String(e.start_date_local).slice(0, 10) === date && String(e.external_id || '').startsWith('tc-') && E.sportOf(e.type) === sp);
+  if (ev?.workout_doc?.steps?.length) { const f = F.flatWorkoutDoc(ev.workout_doc, S.profile); if (f.length) return f; }
+  const l = S.log[date];
+  if (l && l.sport === sp) {
+    if (l.steps) return F.flatPlan(l.steps, S.profile);
+    const b = l.key && E.buildSession(date, l.sport, l.key, l.min, S.profile); if (b) return F.flatPlan(b.steps, S.profile);
+  }
+  return null;
+}
+// Voorbeelddata: nep hartslag en tempo rond het doel, met af en toe een blok te snel.
+function demoStreams(plan, seed) {
+  let r = seed; const rnd = () => ((r = (r * 16807) % 2147483647) / 2147483647);
+  const time = [], hr = [], v = [], w = []; let t = 0; const off = rnd() < 0.5;
+  plan.forEach((b, i) => { const g = b.target; const mid = g ? (g.onlyMax ? g.hi - 8 : (g.lo + g.hi) / 2) : 0; const push = off && b.role === 'main' && rnd() < 0.5;
+    for (let k = 0; k < b.sec; k += 5) { time.push(t + k); const n = (rnd() - 0.5) * 6;
+      hr.push(g?.kind === 'hr' ? mid + n + (push ? 9 : 0) + (b.role === 'cool' && off ? 12 : 0) : 150 + n); v.push(g?.kind === 'pace' ? 1000 / (mid + n - (push ? 14 : 0)) : 2.8); w.push(g?.kind === 'pow' ? mid + n * 3 : null); }
+    t += b.sec; });
+  return { time, hr, v, w };
+}
+const busy = new Set();
+async function analyzeAct(act) {
+  const id = act.id; if (!id || S.analysis[id] || busy.has(id)) return;
+  if (isStrava(act)) { S.analysis[id] = { none: 'strava' }; save(); return; }
+  const plan = plannedSteps(act); if (!plan) { S.analysis[id] = { none: 'plan' }; save(); return; }
+  busy.add(id);
+  try {
+    const st = D.demo ? demoStreams(plan, String(id).length * 7919 + (+String(id).replace(/\D/g, '') || 1)) : F.readStreams(await api().streams(id));
+    const r = st ? F.analyze({ plan, streams: st, sport: E.sportOf(act.type) }) : null;
+    S.analysis[id] = r ? { cijfer: r.cijfer, label: r.label, bars: r.bars, tips: r.tips, test: r.test,
+      blocks: r.blocks.map((b) => ({ label: b.label, role: b.role, kind: b.target?.kind || '', target: b.target ? F.fmtTarget(b.target) : '', avg: b.avg != null ? F.fmtVal(b.target.kind, b.avg) : '', status: b.status, inPct: b.inPct ?? null })) } : { none: 'data' };
+    const ks = Object.keys(S.analysis); if (ks.length > 60) for (const k of ks.slice(0, ks.length - 60)) delete S.analysis[k];
+    save();
+  } catch (e) { /* netwerkfout: niet onthouden, volgende keer opnieuw */ } finally { busy.delete(id); }
+}
+const tone = (c) => (c >= 8 ? 'top' : c >= 6.5 ? 'ok' : c >= 5 ? 'meh' : 'miss');
+const nl1 = (x) => String(x).replace('.', ',');
+// Cijfer voor een uitvoering: uit de analyse, anders op duur en belasting.
+function cijferOf(x) { const an = x.act && S.analysis[x.act.id]; return an?.cijfer ?? (x.act ? F.cijferFromPct(x.res.score) : null); }
+
+const STATUS = { goed: ['goed', 'top'], wisselend: ['wisselend', 'meh'], 'niet gedaan': ['niet gedaan', 'miss'], 'geen doel': ['vrij', ''], 'geen data': ['geen data', ''] };
+function scoreCard(act, opts = {}) {
+  const date = actDate(act); const n = E.normActivity(act); const an = S.analysis[act.id];
+  if (!an && !busy.has(act.id)) analyzeAct(act).then(() => { if (S.analysis[act.id]) render(); });
+  const planned = S.log[date] || plannedFromEvents(date);
+  const fb = !an?.cijfer && planned && planned.sport !== 'rest' ? E.scoreExecution(planned, n) : null;
+  const c = an?.cijfer ?? (fb ? F.cijferFromPct(fb.score) : null);
+  const feel = S.feel[date];
+  const note = an?.none === 'strava' ? 'Deze training kwam via Strava binnen. Strava laat Intervals.icu de details niet doorgeven, dus het cijfer is alleen op duur en belasting. Neem op met de Work-out app voor een cijfer per blok.'
+    : an?.none === 'plan' ? 'Er stond voor deze dag geen training van de app, dus er is niets om mee te vergelijken.'
+    : an?.none === 'data' ? 'Deze training heeft geen hartslag of tempo per seconde. Het cijfer is op duur en belasting.' : '';
+  const rows = (an?.blocks || []).filter((b) => b.kind).map((b) => { const [w, t] = STATUS[b.status] || [b.status.replace('hartslag ', ''), 'meh'];
+    return `<tr><td>${esc(b.label)}</td><td>${esc(b.target)}</td><td>${esc(b.avg || '–')}</td><td><span class="st c-${t}">${esc(w)}</span></td></tr>`; }).join('');
+  return `<div class="card stack sc" data-sc="${esc(act.id)}">
+    <div class="row between"><span class="small">${esc(opts.kicker || 'Laatste training')} · ${esc(dLabel(date))}</span>
+      ${rows || an?.tips ? `<button class="ib" data-more aria-expanded="false" aria-label="Uitleg per blok tonen">i</button>` : ''}</div>
+    <div class="sc-head"><div class="sc-num ${c != null ? 'c-' + tone(c) : ''}">${c != null ? nl1(c) : busy.has(act.id) ? '…' : '–'}</div>
+      <div><b>${esc(n.name || planned?.title || 'Training')}</b><div class="small">${esc(an?.label || (fb ? fb.label + ' uitgevoerd' : busy.has(act.id) ? 'Bezig met beoordelen' : ''))}${feel ? ' · voelde ' + esc(F.FEEL[feel].toLowerCase()) : ''}</div></div></div>
+    ${(an?.bars || []).map((b) => `<div class="sbar"><div class="row between"><span>${esc(b.label)}</span><b>${b.pct}%</b></div><div class="track"><i class="c-${b.pct >= 80 ? 'top' : b.pct >= 60 ? 'ok' : 'meh'}" style="width:${b.pct}%"></i></div></div>`).join('')}
+    ${an?.tips ? `<p class="tip">${esc(an.tips[0])}</p>` : ''}
+    <div class="more" hidden>
+      ${rows ? `<table class="blk"><thead><tr><th>Blok</th><th>Doel</th><th>Gedaan</th><th></th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+      ${(an?.tips || []).slice(1).map((t) => `<p class="tip">${esc(t)}</p>`).join('')}
+      <p class="small">Het cijfer kijkt hoeveel tijd je binnen je doel bleef, en of je de hele training afmaakte. Zware blokken tellen het zwaarst.</p>
+    </div>
+    ${note ? `<p class="small">${esc(note)}</p>` : ''}
+    ${opts.feel !== false ? `<div class="feel" data-feel="${date}"><span class="small">${feel ? 'Gevoel aanpassen' : 'Hoe voelde het?'}</span><div class="grid2">${[1, 2, 3, 4].map((v) => `<button class="chip ${feel === v ? 'on' : ''}" data-f="${v}">${F.FEEL[v]}</button>`).join('')}</div></div>` : ''}
+  </div>`;
+}
+function bindScore(root) {
+  root.querySelectorAll('.sc [data-more]').forEach((b) => b.onclick = () => { const m = b.closest('.sc').querySelector('.more'); m.hidden = !m.hidden; b.setAttribute('aria-expanded', String(!m.hidden)); b.classList.toggle('on', !m.hidden); });
+  root.querySelectorAll('[data-feel] [data-f]').forEach((b) => b.onclick = () => { const d = b.closest('[data-feel]').dataset.feel; S.feel[d] = +b.dataset.f; save(); render(); toast('Dank je. De app houdt hier rekening mee.'); });
+}
+
+// ---------- herstelmeter ----------
+const ZONE = (f) => (f > -20 ? 'zwaar' : f > -30 ? 'rustig' : 'rust');
+function readiness() {
+  const w = [...D.well].filter((x) => x.ctl != null).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(-15);
+  const past = w.map((x) => ({ d: String(x.id).slice(0, 10), f: x.ctl - x.atl }));
+  let { ctl, atl } = fitnessToday(); const fut = [{ d: T(), f: ctl - atl }];
+  for (const d of PLAN.slice(1)) { ({ ctl, atl } = E.stepFitness(ctl, atl, d.load || 0)); fut.push({ d: d.date, f: ctl - atl }); }
+  const pts = [...past.filter((x) => x.d < T()), ...fut]; const n = pts.length; const iT = n - fut.length;
+  const lo = Math.min(-40, ...pts.map((x) => x.f - 5)), hi = Math.max(15, ...pts.map((x) => x.f + 5));
+  const W = 340, H = 128, top = 6, bot = 88, split = W * 0.36; const X = (i) => i <= iT ? 6 + (split - 6) * (iT ? i / iT : 1) : split + (W - 14 - split) * ((i - iT) / Math.max(1, n - 1 - iT)); const Y = (f) => top + (hi - f) / (hi - lo) * (bot - top);
+  const line = (a) => a.map((x, k) => `${X(x.i).toFixed(1)},${Y(x.f).toFixed(1)}`).join(' ');
+  const P = pts.map((x, i) => ({ ...x, i }));
+  const tag = (d) => d.key === 'done' ? ['klaar', 'rust'] : d.race ? ['race', 'zwaar'] : d.sport === 'rest' ? ['rust', 'rust'] : d.test ? ['test', 'zwaar'] : d.hard ? ['zwaar', 'zwaar'] : d.long ? ['lang', 'lang'] : ['rustig', 'rustig'];
+  const next = PLAN.findIndex((d) => d.hard || d.test || d.race);
+  const t0 = PLAN[0]; const nowTxt = t0.sport === 'rest' ? (t0.key === 'done' ? 'Vandaag al getraind' : 'Vandaag rust') : t0.hard || t0.test ? 'Vandaag zwaar' : 'Vandaag rustig';
+  const nextTxt = next === 0 ? 'Je bent fris genoeg voor een zware training.' : next > 0 ? `Weer zwaar: ${dayName(PLAN[next].date)}.` : 'Deze week geen zware training meer gepland.';
+  const z = ZONE(fut[0].f);
+  return `<div class="card stack meter">
+    <div class="row between"><h2>${esc(nowTxt)}</h2><span class="pill c-${next === 0 ? 'top' : 'meh'}">${esc(nextTxt)}</span></div>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Vorm van de afgelopen twee weken en de komende week">
+      <rect x="0" y="${top}" width="${W}" height="${(Y(-20) - top).toFixed(1)}" class="zb g"/><rect x="0" y="${Y(-20).toFixed(1)}" width="${W}" height="${(Y(-30) - Y(-20)).toFixed(1)}" class="zb o"/><rect x="0" y="${Y(-30).toFixed(1)}" width="${W}" height="${(bot - Y(-30)).toFixed(1)}" class="zb r"/>
+      <polyline points="${line(P.slice(0, iT + 1))}" class="ln"/><polyline points="${line(P.slice(iT))}" class="ln dash"/>
+      <line x1="${X(iT)}" x2="${X(iT)}" y1="${top}" y2="${bot}" class="now"/><circle cx="${X(iT)}" cy="${Y(fut[0].f).toFixed(1)}" r="5" class="dotnow"/>
+      ${PLAN.map((d, k) => { const [t, c] = tag(d); const x = X(iT + k).toFixed(1); return `<text x="${x}" y="${bot + 16}" text-anchor="middle" class="dl${k === 0 ? ' b' : ''}">${k === 0 ? 'nu' : DAYS[E.weekday(d.date)]}</text><text x="${x}" y="${bot + 32}" text-anchor="middle" class="dt ${c}">${t}</text>`; }).join('')}
+      <text x="6" y="${bot + 16}" class="dl">2 weken terug</text>
+    </svg>
+    <div class="zleg"><span class="g">zwaar kan</span><span class="o">alleen rustig</span><span class="r">rust nodig</span></div>
+    <p class="small">Doorgetrokken is hoe je vorm liep, gestippeld is wat er komt als je het schema volgt. Je vorm is nu ${Math.round(fut[0].f)}: ${z === 'zwaar' ? 'fris genoeg voor zwaar werk' : z === 'rustig' ? 'je lichaam is nog aan het herstellen' : 'je hebt rust nodig'}.</p>
+  </div>`;
+}
+
+// ---------- voorstellen en meldingen ----------
+function proposals() {
+  const out = []; const p = S.profile;
+  if (D.demo) return out;
+  const sugs = F.thresholdSuggestions(D.acts, p, T()).filter((x) => { const d = S.sugDone[x.key]; return d == null || (x.key === 'thrPace' ? x.to < d : x.to > d); });
+  for (const x of sugs) out.push({ id: 's:' + x.key, title: x.title, text: x.text, why: x.why, yes: 'Ja, aanpassen', act: async (ok) => { S.sugDone[x.key] = x.to; if (ok) { p[x.key] = x.to; save(); replan(); render(); toast('Aangepast. Je trainingen zijn bijgewerkt.'); if (api()) try { await syncThresholds(api(), p); schedulePush(); } catch (e) { toast(e.message); } } else { save(); render(); } } });
+  const adv = F.feelAdvice(S.feel, S.log, T());
+  if (adv && !S.tweak && S.feelSeen !== adv.dates.join()) out.push({ id: 'feel', title: adv.dir < 0 ? 'Even wat lichter?' : 'Mag het wat zwaarder?', text: adv.why, yes: adv.dir < 0 ? 'Ja, lichter' : 'Ja, zwaarder', act: (ok) => { S.feelSeen = adv.dates.join(); if (ok) S.tweak = { dir: adv.dir, until: E.addDays(T(), 6) }; save(); replan(); render(); if (ok) schedulePush(); } });
+  const actDates = new Set(history().map((a) => a.date));
+  for (const m of F.missedSessions(S.log, actDates, T())) { if (S.seen['m' + m.date]) continue; const back = F.whereBack(m, PLAN);
+    out.push({ id: 'm' + m.date, info: true, title: `${m.title || 'Training'} gemist`, text: `Op ${dayName(m.date)} stond ${m.title ? m.title.toLowerCase() : 'een training'} gepland. ${back ? (back.key === m.key ? `Hij komt terug op ${dayName(back.date)}.` : `Op ${dayName(back.date)} staat je volgende zware ${back.sport === 'run' ? 'loop' : 'fiets'}training: ${back.title.toLowerCase()}.`) : 'Het schema loopt gewoon verder richting je doel.'}`, act: () => { S.seen['m' + m.date] = 1; save(); render(); } }); }
+  if (S.tweak) out.push({ id: 'tw', info: true, undo: true, title: S.tweak.dir < 0 ? 'Week iets lichter gemaakt' : 'Week iets zwaarder gemaakt', text: `Geldt tot en met ${dayName(S.tweak.until)}.`, act: () => { S.tweak = null; save(); replan(); render(); schedulePush(); } });
+  return out;
+}
+function proposalCards() {
+  const ps = proposals(); if (!ps.length) return '';
+  return ps.map((x, i) => `<div class="card stack prop" data-prop="${i}"><b>${esc(x.title)}</b><p class="small" style="color:var(--ink)">${esc(x.text)}</p>${x.why ? `<p class="small">${esc(x.why)}</p>` : ''}
+    <div class="grid2">${x.info ? `<button class="btn ghost" data-yes>${x.undo ? 'Ongedaan maken' : 'Oké'}</button>` : `<button class="btn" data-yes>${esc(x.yes)}</button><button class="btn ghost" data-no>Nee</button>`}</div></div>`).join('');
+}
+function bindProps(root) {
+  const ps = proposals();
+  root.querySelectorAll('[data-prop]').forEach((c) => { const x = ps[+c.dataset.prop]; if (!x) return; c.querySelector('[data-yes]').onclick = () => x.act(true); const n = c.querySelector('[data-no]'); if (n) n.onclick = () => x.act(false); });
+}
+
 // ---------- VANDAAG ----------
 function renderToday() {
   const t = PLAN[0]; const el = $('#vandaag'); if (!t) return;
-  const fit = fitnessToday(); const form = Math.round(fit.ctl - fit.atl);
-  const ex = executions(3).filter((x) => !x.extra).pop();
   const sportCls = t.sport === 'rest' ? 'rest' : t.sport;
   const needsTest = PLAN.slice(0, 1).some((d) => d.test);
   const lastTest = D.demo ? null : Object.entries(S.log).filter(([d, l]) => l.key === 'test' && d <= T() && d >= E.addDays(T(), -3) && !(S.profile.tested[l.sport] >= d) && history().some((a) => a.date === d && a.sport === l.sport)).pop();
+  const last = D.acts.filter((a) => E.sportOf(a.type) !== 'other' && actDate(a) >= E.addDays(T(), -4)).sort((a, b) => (a.start_date_local < b.start_date_local ? 1 : -1))[0];
+  const how = F.howText(t, S.profile);
   el.innerHTML = `<div class="stack">
     ${D.demo ? `<div class="note warn">Je ziet voorbeelddata. Vul je Intervals.icu API sleutel in bij <a href="#instellingen">Instellingen</a> om je eigen trainingen te gebruiken.</div>` : ''}
     ${D.error && !D.demo ? `<div class="note warn">${esc(D.error)}</div>` : ''}
+    ${readiness()}
+    ${proposalCards()}
     <article class="hero ${sportCls}">
-      <div class="kicker">${esc(dLabel(t.date))} · ${esc(t.sport === 'rest' ? 'rustdag' : E.SPORT_NL[t.sport])}${t.override ? ' · aangepast' : ''}</div>
+      <div class="kicker">${esc(dLabel(t.date))} · ${esc(t.sport === 'rest' ? 'rustdag' : E.SPORT_NL[t.sport])}${t.override ? ' · aangepast' : ''}${t.tweaked ? ' · bijgestuurd' : ''}</div>
       <h1>${esc(t.title)}</h1>
       ${t.min ? `<div class="meta"><span><b>${Math.round(t.min)}</b> min</span><span><b>${t.load}</b> belasting</span>${t.hard ? '<span><b>Zwaar</b></span>' : '<span><b>Rustig</b></span>'}</div>${profileSvg(t)}` : ''}
-      <p class="why">${esc(t.why)}</p>
+      <p class="why"><b>Waarom</b> ${esc(t.why)}</p>
+      ${how ? `<p class="why"><b>Hoe</b> ${esc(how)}</p>` : ''}
       ${t.steps ? stepList(t) : ''}
     </article>
-    ${lastTest ? testCard(lastTest[1].sport) : ''}
+    ${lastTest ? testCard(lastTest[1].sport, lastTest[0]) : ''}
+    ${last ? scoreCard(last) : ''}
     <div class="card stack"><div class="row between"><h2>Hoeveel tijd heb je vandaag?</h2></div>
       <p class="small">Pas het gerust een uur van tevoren aan. De training past zich direct aan en gaat naar je horloge.</p>
       ${availEditor(t.date)}</div>
-    <div class="grid2">
-      <div class="card kpi"><span>Vorm</span><b>${form > 0 ? '+' : ''}${form}</b><span>${form < -25 ? 'erg vermoeid' : form < -10 ? 'aan het opbouwen' : form < 5 ? 'in balans' : 'fris'}</span></div>
-      <div class="card kpi"><span>Gisteren</span><b>${ex ? ex.res.score + '%' : '–'}</b><span>${ex ? esc(ex.res.label + ' uitgevoerd') : 'geen training gepland'}</span></div>
-    </div>
     <div class="row"><button class="btn" style="flex:1" id="pushBtn">${S.keys.intervals ? 'Naar Edge en Watch sturen' : 'Koppel Intervals.icu'}</button><button class="btn ghost" id="refBtn" aria-label="Opnieuw ophalen">Ververs</button></div>
-    ${needsTest ? '<p class="small">Na de test vul je je resultaat in. Dan rekent de app je zones opnieuw uit.</p>' : ''}
+    ${needsTest ? '<p class="small">Na de test haalt de app je resultaat zelf op. Je controleert het en tikt op opslaan.</p>' : ''}
+    ${t.sport === 'run' ? '<p class="small">Op je Watch: open Conditie, kies de training en tik op Voeg toe aan Work-out-app. Neem op met de Work-out app, dan krijg je na afloop een cijfer per blok.</p>' : ''}
   </div>`;
   bindAvail(el); $('#pushBtn').onclick = () => push(false); $('#refBtn').onclick = async () => { await refresh(); replan(); render(); };
-  bindTest(el);
+  bindTest(el); bindScore(el); bindProps(el);
 }
-function testCard(sport) {
-  return `<div class="card stack" data-test="${sport}"><h2>Testresultaat invullen</h2>
-    ${sport === 'bike' ? `<label class="f">Gemiddeld vermogen over de 20 minuten (W)<input type="number" inputmode="numeric" data-w></label>` :
-    `<div class="grid2"><label class="f">Gem. tempo laatste 20 min (m:ss)<input inputmode="numeric" placeholder="4:35" data-p></label><label class="f">Gem. hartslag laatste 20 min<input type="number" inputmode="numeric" data-h></label></div>`}
+function testCard(sport, date) {
+  const act = D.acts.find((a) => actDate(a) === date && E.sportOf(a.type) === sport); const r = act && S.analysis[act.id]?.test;
+  return `<div class="card stack" data-test="${sport}"><h2>Testresultaat ${r ? 'controleren' : 'invullen'}</h2>
+    ${r ? '<p class="small">De app heeft dit uit je training gehaald. Klopt het? Tik dan op opslaan.</p>' : ''}
+    ${sport === 'bike' ? `<label class="f">Gemiddeld vermogen over de 20 minuten (W)<input type="number" inputmode="numeric" data-w value="${r?.watts ?? ''}"></label>` :
+    `<div class="grid2"><label class="f">Gem. tempo laatste 20 min (m:ss)<input inputmode="numeric" placeholder="4:35" data-p value="${r?.pace ? E.fmtPace(r.pace) : ''}"></label><label class="f">Gem. hartslag laatste 20 min<input type="number" inputmode="numeric" data-h value="${r?.hr ?? ''}"></label></div>`}
     <button class="btn" data-save>Opslaan en zones bijwerken</button></div>`;
 }
 function bindTest(root) {
@@ -261,7 +400,7 @@ function dayCard(d, i) {
     <div class="dayhead"><div class="datebox"><b>${dt.getUTCDate()}</b><span>${DAYS[E.weekday(d.date)]}</span></div>
       <div style="flex:1"><h3>${esc(d.title)}</h3><div class="row" style="gap:6px;margin-top:4px">${d.sport !== 'rest' ? `<span class="badge ${d.sport}">${esc(E.SPORT_NL[d.sport])}</span>` : ''}${d.min ? `<span class="badge">${Math.round(d.min)} min</span>` : ''}${d.hard ? '<span class="badge">zwaar</span>' : ''}${d.override ? '<span class="badge">aangepast</span>' : ''}</div></div></div>
     ${d.steps ? profileSvg(d, d.sport) : ''}
-    <div class="detail"><p class="small">${esc(d.why)}</p>${d.steps ? stepList(d) : ''}
+    <div class="detail"><p class="small"><b>Waarom</b> ${esc(d.why)}</p>${F.howText(d, S.profile) ? `<p class="small"><b>Hoe</b> ${esc(F.howText(d, S.profile))}</p>` : ''}${d.steps ? stepList(d) : ''}
       ${availEditor(d.date)}
       ${d.key !== 'done' && !d.race ? `<label class="f">Andere training kiezen<select data-swap="${d.date}"><option value="">Automatisch (aanrader)</option><option value="rest.rest" ${d.override && d.sport === 'rest' ? 'selected' : ''}>Rust</option><optgroup label="Hardlopen">${opts('run')}</optgroup><optgroup label="Fietsen">${opts('bike')}</optgroup></select></label>` : ''}
     </div></div>`;
@@ -273,7 +412,7 @@ function renderDash() {
   const el = $('#dashboard'); const p = S.profile; const fit = fitnessToday(); const form = Math.round(fit.ctl - fit.atl);
   const w = [...D.well].filter((x) => x.ctl != null).sort((a, b) => (a.id < b.id ? -1 : 1));
   const ctl28 = w.length > 28 ? w[w.length - 29].ctl : w[0]?.ctl ?? fit.ctl;
-  const ex = executions(28).filter((x) => !x.extra); const exScore = ex.length ? Math.round(ex.reduce((a, x) => a + x.res.score, 0) / ex.length) : null;
+  const ex = executions(28).filter((x) => !x.extra); const cs = ex.map(cijferOf).filter((c) => c != null); const exScore = cs.length ? Math.round(cs.reduce((a, c) => a + c, 0) / cs.length * 10) / 10 : null;
   const mon = E.mondayOf(T()); const acts = history();
   const weekDone = acts.filter((a) => a.date >= mon).reduce((a, x) => a + x.load, 0);
   const weekPlan = weekDone + PLAN.filter((d) => d.date <= E.addDays(mon, 6) && d.key !== 'done').reduce((a, d) => a + (d.load || 0), 0);
@@ -287,7 +426,7 @@ function renderDash() {
       <div class="card kpi"><span>Fitness</span><b>${Math.round(fit.ctl)}</b><small class="${fit.ctl >= ctl28 ? 'up' : 'down'}">${fit.ctl >= ctl28 ? '+' : ''}${Math.round(fit.ctl - ctl28)} in 4 wk</small></div>
       <div class="card kpi"><span>Vorm</span><b>${form > 0 ? '+' : ''}${form}</b><small class="mute">${form < -25 ? 'pas op' : form < -10 ? 'opbouw' : 'fris'}</small></div>
       <div class="card kpi"><span>Deze week</span><b>${Math.round(weekDone)}</b><small class="mute">van ${Math.round(weekPlan)} belasting</small></div>
-      <div class="card kpi"><span>Uitvoering</span><b>${exScore ?? '–'}${exScore != null ? '%' : ''}</b><small class="mute">laatste 4 weken</small></div>
+      <div class="card kpi"><span>Gem. cijfer</span><b>${exScore != null ? nl1(exScore) : '–'}</b><small class="mute">laatste 4 weken</small></div>
     </div>
     <div class="card stack"><h2>Fitness, vermoeidheid en vorm</h2><p class="small">Fitness stijgt langzaam door trouw te trainen. Vermoeidheid reageert snel. Vorm is het verschil: rond nul ben je fris, onder de 25 min moet je rust pakken.</p><div class="fig"><canvas id="cFit"></canvas></div></div>
     <div class="grid2" style="grid-template-columns:repeat(auto-fit,minmax(260px,1fr))">
@@ -298,11 +437,12 @@ function renderDash() {
         <p class="small">Schatting nu, doel ${p.goals.bike.speed} km/u. Daarvoor heb je ongeveer ${Math.round(bp.need)} W nodig, dus een FTP van ${Math.round(bp.neededFtp)} W. Nu ${p.ftp} W.</p>
         <div class="bar"><i style="width:${bikePct.toFixed(1)}%;background:var(--bike)"></i></div></div>
     </div>
+    ${D.acts.filter((a) => E.sportOf(a.type) !== 'other').sort((a, b) => (a.start_date_local < b.start_date_local ? 1 : -1)).slice(1, 4).map((a) => scoreCard(a, { kicker: 'Eerder', feel: false })).join('')}
     <div class="card stack"><h2>Uren per week</h2><div class="fig" style="height:200px"><canvas id="cHours"></canvas></div></div>
-    <div class="card stack"><h2>Hoe goed voerde je het uit?</h2><p class="small">Vergelijkt duur en belasting met wat er gepland stond. Te hard op een rustige dag telt ook als minder goed.</p><div class="fig" style="height:180px"><canvas id="cEx"></canvas></div>
-      <div class="list">${ex.slice().reverse().slice(0, 10).map((x) => `<div><span class="ico ${x.planned.sport}">${x.planned.sport === 'run' ? 'L' : 'F'}</span><div><b>${esc(x.planned.title || '')}</b><div class="small">${esc(dLabel(x.date))} · gepland ${Math.round(x.planned.min)} min${x.act ? `, gedaan ${Math.round(x.act.min)} min` : ''}</div></div><span class="badge ${x.res.tone}">${x.res.label}${x.act ? ' ' + x.res.score + '%' : ''}</span></div>`).join('') || '<p class="small">Nog geen geplande trainingen om te vergelijken.</p>'}</div></div>
+    <div class="card stack"><h2>Hoe goed voerde je het uit?</h2><p class="small">Cijfer per training. Opgenomen met de Work-out app kijkt de app per blok naar je hartslag en tempo. Anders naar duur en belasting.</p><div class="fig" style="height:180px"><canvas id="cEx"></canvas></div>
+      <div class="list">${ex.slice().reverse().slice(0, 10).map((x) => `<div><span class="ico ${x.planned.sport}">${x.planned.sport === 'run' ? 'L' : 'F'}</span><div><b>${esc(x.planned.title || '')}</b><div class="small">${esc(dLabel(x.date))} · gepland ${Math.round(x.planned.min)} min${x.act ? `, gedaan ${Math.round(x.act.min)} min` : ''}</div></div><span class="badge ${x.act ? tone(cijferOf(x)) : 'miss'}">${x.act ? nl1(cijferOf(x)) : 'Gemist'}</span></div>`).join('') || '<p class="small">Nog geen geplande trainingen om te vergelijken.</p>'}</div></div>
   </div>`;
-  drawCharts(w, acts, ex);
+  drawCharts(w, acts, ex); bindScore(el);
 }
 function ctlTrendTitle(d) { return d > 3 ? 'Je fitness groeit' : d < -3 ? 'Je fitness zakt wat' : 'Je fitness is stabiel'; }
 function drawCharts(w, acts, ex) {
@@ -323,8 +463,8 @@ function drawCharts(w, acts, ex) {
     { label: 'Lopen', data: hrs('run'), backgroundColor: '#ff5a36', borderRadius: 6, stack: 's' }, { label: 'Fietsen', data: hrs('bike'), backgroundColor: '#3b74ff', borderRadius: 6, stack: 's' }] },
     options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, usePointStyle: true } }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${c.parsed.y.toFixed(1).replace('.', ',')} uur` } } }, scales: { ...sc, x: { ...sc.x, stacked: true, ticks: { maxTicksLimit: 6, maxRotation: 0 } }, y: { ...sc.y, stacked: true } } } }));
   const col = { top: '#16a34a', ok: '#65a30d', meh: '#d97706', miss: '#dc2626' };
-  charts.push(new Chart($('#cEx'), { type: 'bar', data: { labels: ex.map((x) => `${E.toDate(x.date).getUTCDate()}/${E.toDate(x.date).getUTCMonth() + 1}`), datasets: [{ label: 'Uitvoering', data: ex.map((x) => Math.max(x.res.score, 4)), backgroundColor: ex.map((x) => col[x.res.tone]), borderRadius: 5 }] },
-    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${ex[c.dataIndex].res.label}: ${ex[c.dataIndex].res.score}%` } } }, scales: { ...sc, y: { ...sc.y, min: 0, max: 100 } } } }));
+  charts.push(new Chart($('#cEx'), { type: 'bar', data: { labels: ex.map((x) => `${E.toDate(x.date).getUTCDate()}/${E.toDate(x.date).getUTCMonth() + 1}`), datasets: [{ label: 'Cijfer', data: ex.map((x) => Math.max(cijferOf(x) ?? 0, 0.3)), backgroundColor: ex.map((x) => col[x.act ? tone(cijferOf(x)) : 'miss']), borderRadius: 5 }] },
+    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => { const x = ex[c.dataIndex]; return x.act ? `Cijfer ${nl1(cijferOf(x))}` : 'Gemist'; } } } }, scales: { ...sc, y: { ...sc.y, min: 0, max: 10 } } } }));
 }
 
 // ---------- COACH ----------
@@ -334,7 +474,8 @@ function coachContext() {
     doelen: { halveMarathon: { datum: p.goals.run.date || 'onbekend', tempo: E.fmtPace(p.goals.run.paceSec) }, fiets100km: { datum: p.goals.bike.date || 'onbekend', snelheid: p.goals.bike.speed } },
     fitness: { fitness: Math.round(fit.ctl), vermoeidheid: Math.round(fit.atl), vorm: Math.round(fit.ctl - fit.atl) },
     laatste14dagen: history().filter((a) => a.date >= E.addDays(T(), -14)).map((a) => ({ datum: a.date, sport: a.sport, min: Math.round(a.min), belasting: Math.round(a.load), zwaar: a.hard })),
-    uitvoering: executions(14).filter((x) => !x.extra).map((x) => ({ datum: x.date, gepland: x.planned.title, score: x.res.score })),
+    uitvoering: executions(14).filter((x) => !x.extra).map((x) => ({ datum: x.date, gepland: x.planned.title, cijfer: cijferOf(x), gevoel: S.feel[x.date] ? F.FEEL[S.feel[x.date]] : null, feedback: (x.act && S.analysis[x.act.id]?.tips) || null })),
+    bijgestuurd: S.tweak,
     plan: PLAN.map((d) => ({ date: d.date, sport: d.sport, key: d.key, min: Math.round(d.min || 0), zwaar: !!d.hard, beschikbaar: E.availFor(d.date, p, S.avail) })) };
 }
 function renderCoach() {
@@ -385,7 +526,7 @@ function renderSettings() {
     <div class="card stack"><h2>Standaardweek</h2><p class="small">Dit gebruikt de app als je voor een dag niets anders opgeeft.</p>
       ${p.week.map((w, i) => `<div class="row" style="gap:8px"><b style="width:28px">${DAYS[i]}</b><select data-ws="${i}" style="flex:1;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card2);padding:0 10px">${['run', 'bike', 'any', 'rest'].map((v) => `<option value="${v}" ${w.sport === v ? 'selected' : ''}>${E.SPORT_NL[v]}</option>`).join('')}</select><input data-wm="${i}" type="number" inputmode="numeric" value="${w.min}" style="width:90px;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--card2);padding:0 10px" aria-label="minuten ${DAYS[i]}"><span class="small">min</span></div>`).join('')}</div>
     <button class="btn" id="saveS">Opslaan</button>
-    <details class="card"><summary>Over deze app</summary><p class="small">Trainingen worden gemaakt met vaste regels: ongeveer 80% rustig, nooit twee zware dagen achter elkaar, rust bij hoge vermoeidheid, en afbouwen voor je wedstrijd. Intervals.icu stuurt ze naar Garmin Connect (je Edge) en Companion zet ze op je Apple Watch.</p><button class="btn ghost" id="reset" style="margin-top:10px">Alles wissen op dit toestel</button></details>
+    <details class="card"><summary>Over deze app</summary><p class="small">Trainingen worden gemaakt met vaste regels: ongeveer 80% rustig, nooit twee zware dagen achter elkaar, rust bij hoge vermoeidheid, en afbouwen voor je wedstrijd. Intervals.icu stuurt ze naar Garmin Connect, dus je Edge haalt ze zelf op. Voor je Apple Watch zet Companion ze in de Conditie app; daar tik je op Voeg toe aan Work-out-app. Neem je loopjes op met de Work-out app, niet met Strava: alleen dan kan de app je hartslag en tempo per blok beoordelen.</p><button class="btn ghost" id="reset" style="margin-top:10px">Alles wissen op dit toestel</button></details>
   </div>`;
   const pace = (s) => { const m = /^(\d{1,2}):(\d{2})$/.exec(String(s).trim()); return m ? +m[1] * 60 + +m[2] : null; };
   const read = () => {
