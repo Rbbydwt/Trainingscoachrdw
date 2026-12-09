@@ -1,12 +1,14 @@
-import * as E from './engine.js?v=20261209a';
-import { Intervals, toEvent, extId, syncThresholds } from './intervals.js?v=20261209a';
-import { askCoach, validateChanges, MODELS } from './coach.js?v=20261209a';
-import * as F from './feedback.js?v=20261209a';
+import * as E from './engine.js?v=20261209b';
+import { Intervals, toEvent, extId, syncThresholds } from './intervals.js?v=20261209b';
+import { askCoach, validateChanges, MODELS } from './coach.js?v=20261209b';
+import * as F from './feedback.js?v=20261209b';
 
 // ---------- opslag op je telefoon ----------
 const KEY = 'tc.v1';
 const fresh = () => ({ profile: structuredClone(E.DEFAULT_PROFILE), avail: {}, overrides: {}, log: {}, pushed: {}, keys: { intervals: '', anthropic: '', proxy: '', model: 'claude-haiku-5-5' }, autoPush: true, coach: null, feel: {}, tweak: null, sugDone: {}, analysis: {}, feelSeen: '', seen: {} });
 let S = (() => { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s) { const f = fresh(); return { ...f, ...s, profile: { ...f.profile, ...s.profile, goals: { ...f.profile.goals, ...s.profile?.goals }, tested: { ...f.profile.tested, ...s.profile?.tested } }, keys: { ...f.keys, ...s.keys } }; } } catch {} return fresh(); })();
+const PUSH0 = { on: { week: true, avond: true, ochtend: true, waarsch: true, overzicht: true, cijfer: false }, avond: 20, ochtend: 7 };
+S.push = { ...PUSH0, ...(S.push || {}), on: { ...PUSH0.on, ...(S.push?.on || {}) } };
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch {} };
 
 const D = { acts: [], well: [], events: [], demo: true, loaded: false, error: null, lastFetch: null };
@@ -86,6 +88,7 @@ function replan() {
   for (const k of Object.keys(S.overrides)) if (k < T()) delete S.overrides[k];
   // log van wat er gepland stond, voor de uitvoeringscheck later
   if (PLAN[0]?.test) { S.profile.testPlanned = { ...(S.profile.testPlanned || {}), [PLAN[0].sport]: PLAN[0].date }; }
+  syncNote();
   const t = PLAN[0]; if (t && t.key !== 'done') S.log[t.date] = t.sport === 'rest' ? { sport: 'rest' } : { sport: t.sport, key: t.key, title: t.title, min: t.min, load: t.load, hard: t.hard, test: !!t.test, long: !!t.long, steps: t.steps };
   save();
 }
@@ -504,6 +507,76 @@ function coachResult(c) {
     ${c.rejected.length ? `<details><summary>${c.rejected.length} voorstel(len) afgekeurd door de regels</summary>${c.rejected.map((r) => `<p class="small">${esc(r.date)}: ${esc(r.why)}</p>`).join('')}</details>` : ''}</div>`;
 }
 
+// ---------- pushmeldingen ----------
+// De app zet je keuzes en je plan in een notitie op 31 dec 2030 in Intervals.icu. Een taakje op GitHub leest die elk uur en stuurt de meldingen.
+const GH = 'https://github.com/Rbbydwt/Trainingscoachrdw';
+let noteTimer;
+function syncNote(force) {
+  if (!api() || D.demo || !S.push.sub) return;
+  const p = S.profile; const cij = {};
+  for (const a of D.acts) { const c = S.analysis[a.id]?.cijfer; if (c != null && actDate(a) >= E.addDays(T(), -7)) cij[actDate(a)] = c; }
+  const desc = JSON.stringify({ on: S.push.on, avond: S.push.avond, ochtend: S.push.ochtend, test: S.push.test || null, p: { lthr: p.lthr, thrPace: p.thrPace, ftp: p.ftp, hrMax: p.hrMax },
+    plan: PLAN.map((d) => ({ date: d.date, sport: d.sport, title: d.title, min: Math.round(d.min || 0), hard: !!d.hard, test: !!d.test, long: !!d.long, how: F.howText(d, p) })), cijfers: cij });
+  if (!force && desc === S.push.noteSent) return;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(async () => { try { await api().upsert([{ category: 'NOTE', start_date_local: '2030-12-31T00:00:00', name: 'Trainingscoach instellingen', description: desc, external_id: 'tc-settings' }]); S.push.noteSent = desc; save(); } catch (e) { /* volgende keer opnieuw */ } }, force ? 0 : 2500);
+}
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+const standalone = () => window.navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+async function enablePush() {
+  if (!api()) return toast('Vul eerst je Intervals.icu sleutel in en tik op Opslaan.');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') return toast('Meldingen zijn geweigerd. Zet ze aan in Instellingen van je iPhone, bij Meldingen, Coach.', 7000);
+  try {
+    const reg = await navigator.serviceWorker.register('sw.js'); await navigator.serviceWorker.ready;
+    if (!S.push.pub) {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      S.push.pub = b64u(await crypto.subtle.exportKey('raw', kp.publicKey)); S.push.priv = (await crypto.subtle.exportKey('jwk', kp.privateKey)).d;
+    }
+    let sub = await reg.pushManager.getSubscription();
+    if (sub && sub.options?.applicationServerKey && b64u(sub.options.applicationServerKey) !== S.push.pub) { await sub.unsubscribe(); sub = null; }
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(S.push.pub) });
+    S.push.sub = sub.toJSON(); save(); syncNote(true); render(); toast('Meldingen staan aan op je telefoon. Zet nu de code in GitHub.');
+  } catch (e) { toast('Aanzetten lukte niet: ' + e.message, 7000); }
+}
+// Controle bij openen: is je abonnement nog hetzelfde? Anders moet de code opnieuw naar GitHub.
+async function checkPush() {
+  if (!pushSupported() || !S.push.sub) return;
+  try { const reg = await navigator.serviceWorker.getRegistration(); const sub = reg && await reg.pushManager.getSubscription();
+    if (!sub) { S.push.sub = null; save(); return; }
+    if (sub.endpoint !== S.push.sub.endpoint) { S.push.sub = sub.toJSON(); save(); }
+  } catch {}
+}
+const pushCode = () => btoa(JSON.stringify({ s: S.push.sub, pub: S.push.pub, priv: S.push.priv, k: S.keys.intervals.trim() }));
+const PUSH_TYPES = [['week', 'Zondagavond: tijd doorgeven voor de week'], ['avond', 'Elke avond: training en tijd voor morgen'], ['ochtend', 'Elke ochtend: training van vandaag'], ['waarsch', 'Waarschuwingen: training gemist of erg vermoeid'], ['overzicht', 'Zondagavond: je week in cijfers'], ['cijfer', 'Cijfer kort na je training']];
+function pushCard() {
+  const P = S.push; const needCode = P.sub && P.copied !== P.sub.endpoint;
+  const hours = (from, to, cur) => Array.from({ length: to - from + 1 }, (_, i) => from + i).map((h) => `<option value="${h}" ${cur === h ? 'selected' : ''}>${h}:00</option>`).join('');
+  const blocker = !pushSupported() ? 'Deze browser kan geen meldingen ontvangen.' : !standalone() ? 'Open de app via het Coach icoon op je beginscherm. Alleen daar kun je meldingen aanzetten.' : '';
+  return `<div class="card stack" id="pushCard"><h2>Meldingen</h2>
+    <p class="small">${P.sub ? (needCode ? 'Bijna klaar: zet de code hieronder in GitHub.' : 'Meldingen staan aan. Je keuzes worden vanzelf bijgewerkt.') : 'Herinneringen en je training van de dag, ook als de app dicht is.'}</p>
+    <div class="tg">${PUSH_TYPES.map(([k, l]) => `<label class="row tgr"><input type="checkbox" data-pt="${k}" ${P.on[k] ? 'checked' : ''}><span>${l}</span></label>`).join('')}</div>
+    <div class="grid2"><label class="f">Avondmelding om<select data-ph="avond">${hours(17, 22, P.avond)}</select></label><label class="f">Ochtendmelding om<select data-ph="ochtend">${hours(5, 10, P.ochtend)}</select></label></div>
+    ${P.sub ? '' : blocker ? `<div class="note warn">${esc(blocker)}</div>` : `<button class="btn" id="pushOn">Meldingen aanzetten</button>`}
+    ${P.sub ? `<details ${needCode ? 'open' : ''}><summary>${needCode ? 'Code in GitHub zetten (eenmalig)' : 'Code opnieuw in GitHub zetten'}</summary>
+      <ol class="small steps2"><li>Tik op Kopieer code.</li><li>Tik op Open GitHub en log in.</li><li>Vul bij Name in: <b>TC_PUSH</b></li><li>Plak de code bij Secret en tik op Add secret.</li></ol>
+      <textarea readonly rows="3" id="pushCode" class="code">${esc(pushCode())}</textarea>
+      <p class="small">Deel deze code met niemand. Er staat je Intervals.icu sleutel in.</p>
+      <div class="grid2"><button class="btn" id="pushCopy">Kopieer code</button><a class="btn ghost" href="${GH}/settings/secrets/actions/new" target="_blank" rel="noopener">Open GitHub</a></div></details>
+      <div class="grid2"><button class="btn ghost" id="pushTest">Testmelding sturen</button><a class="btn ghost" href="${GH}/actions/workflows/meldingen.yml" target="_blank" rel="noopener">Nu versturen</a></div>
+      <p class="small">De testmelding komt binnen een uur. Sneller: tik op Nu versturen, dan Run workflow.</p>` : ''}
+  </div>`;
+}
+function bindPush(root) {
+  root.querySelectorAll('[data-pt]').forEach((c) => c.onchange = () => { S.push.on[c.dataset.pt] = c.checked; save(); syncNote(); });
+  root.querySelectorAll('[data-ph]').forEach((c) => c.onchange = () => { S.push[c.dataset.ph] = +c.value; save(); syncNote(); });
+  const on = $('#pushOn', root); if (on) on.onclick = enablePush;
+  const cp = $('#pushCopy', root); if (cp) cp.onclick = async () => { try { await navigator.clipboard.writeText(pushCode()); } catch { const t = $('#pushCode'); t.select(); document.execCommand('copy'); } S.push.copied = S.push.sub.endpoint; save(); toast('Code gekopieerd. Plak hem in GitHub bij TC_PUSH.'); };
+  const ts = $('#pushTest', root); if (ts) ts.onclick = () => { S.push.test = Date.now(); save(); syncNote(true); toast('Testmelding klaargezet. Hij komt binnen een uur, of direct via Nu versturen.', 6000); };
+}
+
 // ---------- INSTELLINGEN ----------
 function renderSettings() {
   const el = $('#instellingen'); const p = S.profile; const k = S.keys;
@@ -516,6 +589,7 @@ function renderSettings() {
       <label class="row" style="gap:10px"><input id="kAuto" type="checkbox" ${S.autoPush ? 'checked' : ''} style="width:22px;height:22px"> Wijzigingen automatisch naar Edge en Watch sturen</label>
       <details><summary>Geavanceerd: proxy adres</summary><p class="small">Alleen nodig als je browser Intervals.icu blokkeert. Zie de README voor een gratis Cloudflare Worker.</p><label class="f">Proxy<input id="kP" value="${esc(k.proxy)}" placeholder="https://jouw-proxy.workers.dev"></label></details>
       <p class="small">Sleutels blijven alleen op dit toestel.</p></div>
+    ${pushCard()}
     <div class="card stack"><h2>Je waarden</h2><p class="small">Na een test vult de app deze zelf in. ${p.tested.bike ? 'FTP getest op ' + esc(p.tested.bike) + '.' : 'FTP nog niet getest.'} ${p.tested.run ? 'Looptest op ' + esc(p.tested.run) + '.' : 'Looptest nog niet gedaan.'}</p>
       <div class="grid2">${num('ftp', 'FTP (W)', p.ftp)}${num('hrMax', 'Max hartslag', p.hrMax)}${num('lthr', 'Drempelhartslag', p.lthr)}
       <label class="f">Drempeltempo (m:ss /km)<input id="thr" value="${E.fmtPace(p.thrPace)}"></label>${num('riderKg', 'Gewicht (kg)', p.riderKg)}${num('bikeKg', 'Fiets (kg)', p.bikeKg)}</div>
@@ -537,6 +611,7 @@ function renderSettings() {
     el.querySelectorAll('[data-ws]').forEach((s) => p.week[+s.dataset.ws].sport = s.value);
     el.querySelectorAll('[data-wm]').forEach((s) => p.week[+s.dataset.wm].min = Math.max(0, Math.min(480, +s.value || 0)));
   };
+  bindPush(el);
   $('#saveS').onclick = async () => { const hadKey = !D.demo; read(); save(); toast('Opgeslagen'); if (S.keys.intervals && !hadKey) { await refresh(); } replan(); render(); schedulePush(); };
   $('#syncT').onclick = async () => { read(); save(); if (!api()) return toast('Vul eerst je Intervals.icu sleutel in.'); try { const d = await syncThresholds(api(), p); toast(d.length ? 'Bijgewerkt voor ' + d.join(' en ') : 'Geen sportinstellingen gevonden in Intervals.icu'); } catch (e) { toast(e.message, 6000); } };
   $('#reset').onclick = () => { if ($('#reset').dataset.sure) { localStorage.removeItem(KEY); location.reload(); } else { $('#reset').dataset.sure = 1; $('#reset').textContent = 'Tik nog een keer om alles te wissen'; } };
@@ -553,4 +628,4 @@ function render() {
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 document.addEventListener('visibilitychange', async () => { if (document.visibilityState === 'visible' && D.lastFetch && Date.now() - D.lastFetch > 10 * 60e3) { await refresh(true); replan(); render(); } });
 
-(async () => { setSync('', 'Laden...'); await refresh(true); replan(); render(); })();
+(async () => { setSync('', 'Laden...'); await checkPush(); await refresh(true); replan(); render(); })();

@@ -1,0 +1,21 @@
+name: Meldingen
+on:
+  schedule:
+    - cron: '7 * * * *'   # elk uur; het script kijkt zelf hoe laat het in Nederland is
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: meldingen
+jobs:
+  stuur:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm i --no-save web-push@3
+      - run: node scripts/notify.mjs
+        env:
+          TC_PUSH: ${{ secrets.TC_PUSH }}

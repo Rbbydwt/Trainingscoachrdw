@@ -1,5 +1,5 @@
 // AI coach via de Claude API, direct vanuit je telefoon. Je sleutel blijft op je eigen toestel.
-import { LIB, buildSession, availFor } from './engine.js?v=20261209a';
+import { LIB, buildSession, availFor } from './engine.js?v=20261209b';
 
 export const MODELS = { 'claude-haiku-5-5': 'Haiku 5.5 (zuinig)', 'claude-sonnet-5-5': 'Sonnet 5.5 (slimmer)' };
 

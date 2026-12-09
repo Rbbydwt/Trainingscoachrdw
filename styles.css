@@ -162,3 +162,7 @@ details summary{cursor:pointer;font-weight:600;min-height:32px}
 .hero .why b{font-weight:650;margin-right:4px}
 .detail .small b{color:var(--ink)}
 .zleg{display:flex;gap:14px;font-size:12px;font-weight:600}.zleg span::before{content:'';display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;vertical-align:-1px;background:currentColor;opacity:.5}.zleg .g{color:var(--good)}.zleg .o{color:var(--meh)}.zleg .r{color:var(--bad)}
+.tg{display:grid;gap:2px}.tgr{gap:12px;min-height:44px;font-size:15px;flex-wrap:nowrap}.tgr input{width:22px;height:22px;flex:none;accent-color:var(--run)}
+.code{width:100%;font:12px/1.4 ui-monospace,monospace;border-radius:12px;border:1px solid var(--line);background:var(--card2);padding:10px;word-break:break-all;resize:none}
+.steps2{margin:8px 0;padding-left:20px;display:grid;gap:4px}.steps2 b{color:var(--ink)}
+a.btn{text-decoration:none}

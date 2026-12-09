@@ -1,6 +1,6 @@
 // Terugkoppeling: hoe ging je training, hoe voelde het, wat mist er en kloppen je waarden nog.
 // Pure functies, geen netwerk. Draait in de browser en in Node (tests).
-import { HR_ZONES, describeTarget, buildSession, addDays, diffDays, fmtPace, LIB } from './engine.js?v=20261209a';
+import { HR_ZONES, describeTarget, buildSession, addDays, diffDays, fmtPace, LIB } from './engine.js?v=20261209b';
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const r1 = (x) => Math.round(x * 10) / 10;
